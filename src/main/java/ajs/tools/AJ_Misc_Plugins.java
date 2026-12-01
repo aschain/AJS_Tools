@@ -1,8 +1,10 @@
 package ajs.tools;
 
+import java.awt.AWTEvent;
 import java.awt.Frame;
 import java.awt.Point;
 import java.awt.Rectangle;
+import java.awt.TextField;
 import java.awt.event.ActionEvent;
 import java.io.BufferedReader;
 import java.io.File;
@@ -13,6 +15,7 @@ import java.lang.reflect.Modifier;
 import java.util.ArrayList;
 
 import ij.*;
+import ij.gui.DialogListener;
 import ij.gui.GenericDialog;
 import ij.gui.HistogramWindow;
 import ij.gui.Overlay;
@@ -113,19 +116,41 @@ public class AJ_Misc_Plugins implements PlugIn {
 		if(imp==null) imp=WindowManager.getCurrentImage();
 		if(imp==null) {IJ.noImage(); return null;}
 		if(imp.getStackSize()<2) {IJ.error("Stack does not have multiple dimensions"); return null;}
+		final int frms=imp.getNFrames(), sls=imp.getNSlices(), chs=imp.getNChannels();
 		boolean doall=true;
 		int method=ij.plugin.ZProjector.MAX_METHOD;
-		int st=1, end=imp.getNFrames();
-		String def="Time";
-		if(end==1 && imp.getNChannels()>1){def="Channel"; end=imp.getNChannels();}
-		if(end==1 && imp.getNSlices()>1){def="Z"; end=imp.getNSlices();}
+		int st=1, end=sls;
+		String def="Slice";
+		if(end==1 && imp.getNFrames()>1){def="Time"; end=frms;}
+		if(end==1 && imp.getNChannels()>1){def="Channel"; end=chs;}
 		String[] METHODS=ij.plugin.ZProjector.METHODS;
 		GenericDialog gd=new GenericDialog("CZTProjector");
-		gd.addChoice("Which Dimension?",new String[] {"Time","Z","Channel"}, def);
+		gd.addChoice("Which Dimension?",new String[] {"Time","Slice","Channel"}, def);
 		gd.addNumericField("Start:", st);
 		gd.addNumericField("End:", end);
 		gd.addChoice("Mode",METHODS,METHODS[method]);
 		gd.addCheckbox("Do all other dimensions?", true);
+		gd.addDialogListener(new DialogListener() {
+
+			@Override
+			public boolean dialogItemChanged(GenericDialog gd, AWTEvent e) {
+				if(e !=null && e.getSource()==gd.getChoices().get(0) && !gd.wasCanceled()) {
+					String dim=gd.getNextChoice();
+					TextField stf=(TextField)gd.getNumericFields().get(0);
+					TextField endf=(TextField)gd.getNumericFields().get(1);
+					stf.setText("1");
+					if(dim.equals("Time")) {
+						endf.setText(""+frms);
+					} else if(dim.equals("Slice")) {
+						endf.setText(""+sls);
+					} else if(dim.equals("Channel")) {
+						endf.setText(""+chs);
+					}
+				}
+				return true;
+			}
+			
+		});
 		gd.showDialog();
 		if(gd.wasCanceled())return null;
 		String dim=gd.getNextChoice();
@@ -135,7 +160,7 @@ public class AJ_Misc_Plugins implements PlugIn {
 		doall=gd.getNextBoolean();
 		ImagePlus ret=null;
 		if(dim.equals("Time"))ret=TProjector(imp, method, doall, st, end);
-		else if(dim.equals("Z"))ret=ZProjector(imp, method, doall, st, end);
+		else if(dim.equals("Slice"))ret=ZProjector(imp, method, doall, st, end);
 		else if(dim.equals("Channel"))ret=CProjector(imp, method, doall, doall, st, end);
 		ret.show();
 		return ret;
