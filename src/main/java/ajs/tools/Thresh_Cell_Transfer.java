@@ -103,7 +103,9 @@ public class Thresh_Cell_Transfer implements PlugIn, MouseListener, KeyListener,
 	private boolean addDirectRoi=false, editRoi=false;
 	private boolean drawCellLabel=false;
 	private boolean autoAccept=false;
-	private int checkZmax=1;
+	private enum CheckZ{NONE, CALCONLY, CONFIRM, AUTO};
+	private CheckZ checkZ=CheckZ.CONFIRM;
+	private int maxZsToCheck=3;
 	final private AtomicBoolean[] buttonpress=new AtomicBoolean[]{new AtomicBoolean(false), new AtomicBoolean(false), new AtomicBoolean(false)};
 	final private AtomicBoolean altWasDown=new AtomicBoolean(false), shiftWasDown=new AtomicBoolean(false), 
 							spacepress=new AtomicBoolean(false), acceptedROI=new AtomicBoolean(false);
@@ -126,7 +128,7 @@ public class Thresh_Cell_Transfer implements PlugIn, MouseListener, KeyListener,
 	private Thread[] updateCurWandThreads=null;
 	private TctTextWindow results;
 	private enum TctLines{
-		CURRENTCELL, FRAMESLEFT, CURRENTWAND, LASTACCEPTED, FRAMESWAND, EXTRA, CURRENTPOINT;
+		FRAMESLEFT, CURRENTWAND, LASTACCEPTED, CURRENTPOINT, EXTRA;
 	}
 	private double[] times;
 	private AtomicBoolean shouldStop=new AtomicBoolean(), threshChanged=new AtomicBoolean(false), 
@@ -137,7 +139,7 @@ public class Thresh_Cell_Transfer implements PlugIn, MouseListener, KeyListener,
 	private String spath="";
 	private boolean editing=false, reconfirming=false, skipconfirmation=false, importingFromAllRois=false;
 	private ArrayList<Roi> allRois=null;
-	private static int greench=2, redch=3, xymaskmax=200;
+	private static int greench=2, redch=3, xymaskmax=Prefs.getInt("AJTCT.xymaskmax",300);
 	private Roi[] distanceRois=new Roi[3];
 	private enum DistanceRois{AXON, DURABV, PIABV};
 	private boolean showAllRois=true;
@@ -339,11 +341,11 @@ public class Thresh_Cell_Transfer implements PlugIn, MouseListener, KeyListener,
 		IJ.setForegroundColor(255,255,255);
 		IJ.setBackgroundColor(0,0,0);
 		IJ.setTool(ij.gui.Toolbar.FREEROI);
-		for(String roifilename : new String[] {"axon.roi","duraBV.roi","piaBV.roi", "bv.roi", "bv-dura.roi", "bv-pia.roi", "dura-bv.roi", "pia-bv.roi"}) {
-			File roifile=new File(spath+roifilename);
-			if(roifile.exists()){
-				RoiManager rm=RoiManager.getRoiManager();
-				RoiDecoder rd = new RoiDecoder(spath+roifilename);
+		String[] files = new File(spath).list();
+		for(String filename : files) {
+			if(!filename.endsWith(".roi"))continue;
+			RoiManager rm=RoiManager.getRoiManager();
+				RoiDecoder rd = new RoiDecoder(spath+filename);
 				Roi roi=null;
 				try {
 					roi = rd.getRoi();
@@ -351,10 +353,10 @@ public class Thresh_Cell_Transfer implements PlugIn, MouseListener, KeyListener,
 					e.printStackTrace();
 				}
 				if(roi!=null) rm.addRoi(roi);
-				if(roifilename.contentEquals("axon.roi"))distanceRois[DistanceRois.AXON.ordinal()]=roi;
-				else if(roifilename.toLowerCase().contains("dura") && roifilename.toLowerCase().contains("bv"))distanceRois[DistanceRois.DURABV.ordinal()]=roi;
-				else if(roifilename.toLowerCase().contains("pia") && roifilename.toLowerCase().contains("bv"))distanceRois[DistanceRois.PIABV.ordinal()]=roi;
-			}
+				else continue;
+				if(filename.toLowerCase().contentEquals("axon.roi"))distanceRois[DistanceRois.AXON.ordinal()]=roi;
+				else if(filename.toLowerCase().contains("dura") && filename.toLowerCase().contains("bv"))distanceRois[DistanceRois.DURABV.ordinal()]=roi;
+				else if(filename.toLowerCase().contains("pia") && filename.toLowerCase().contains("bv"))distanceRois[DistanceRois.PIABV.ordinal()]=roi;
 		}
 
 		return true;
@@ -610,7 +612,7 @@ public class Thresh_Cell_Transfer implements PlugIn, MouseListener, KeyListener,
 		simp.setC(greench);
 		int sl=simp.getSlice(), fr=simp.getFrame();
 		int frms=simp.getNFrames();
-		int prevsl=sl, prevfr=fr;
+		int prevfr=fr;
 		int prevcelln=-1;
 		curX=-1; curY=-1;
 		int xprev=curX, yprev=curY;
@@ -636,7 +638,7 @@ public class Thresh_Cell_Transfer implements PlugIn, MouseListener, KeyListener,
 			//reset if new cell
 			if(celln!=prevcelln || editRoi || importingFromAllRois || reconfirming) {
 				frmsleft=""; for(int i=0;i<frms;i++) frmsleft+=(i+1)+" ";
-				tctpanel.setTextLine(TctLines.FRAMESLEFT, "Frames left: "+frmsleft);
+				tctpanel.setTextLine(TctLines.FRAMESLEFT, (editRoi? "Editing " : "") + cellLabel + " Cell: " + celln + " Frames left: " + frmsleft);
 				xys.clear();
 				pointIndex=0;
 				tctpanel.resetWP();
@@ -648,7 +650,6 @@ public class Thresh_Cell_Transfer implements PlugIn, MouseListener, KeyListener,
 				
 				curX=-1; curY=-1;
 				curWand=new AutoWandRoi[frms];
-				tctpanel.setTextLine(TctLines.CURRENTCELL, "Working on "+cellLabel+" Cell: "+celln);
 				xys.add(new WandPoint(null, 0, false));
 
 				//import from overlay of a previously saved AJTCT image
@@ -741,7 +742,7 @@ public class Thresh_Cell_Transfer implements PlugIn, MouseListener, KeyListener,
 
 				//lastfr=-1;
 				xprev=curX; yprev=curY;
-				prevsl=simp.getSlice(); prevfr=simp.getFrame();
+				prevfr=simp.getFrame();
 				prevcelln=celln;
 				soverlay.clear();
 				if(showAllRois){
@@ -769,45 +770,35 @@ public class Thresh_Cell_Transfer implements PlugIn, MouseListener, KeyListener,
 				if(ajtctcpimp!=null && ajtctcpimp.isVisible() && ajtctcpimp.getT()!=fr){
 					ajtctcpimp.setPosition(1,1,fr);
 				}
-				if(sl!=prevsl || fr!=prevfr) {
-					//tctpanel.setTextLine(5, "Sl"+sl+" psl"+prevsl+" fr"+fr+" pfr"+prevfr);
-					if(curWand[fr-1]!=null && curWand[fr-1].roi!=null) {
-						if(fr!=prevfr){
-							if(checkZmax>0) {
-								if(curWand[fr-1].sl!=sl){
-									sl=curWand[fr-1].sl;
-									simp.setZ(sl);
-									tctpanel.setTextLine(TctLines.EXTRA, "Switched to new found Zmax: "+curWand[fr-1].sl);
-								} else {
-									tctpanel.setTextLine(TctLines.EXTRA, "");
-								}
-							}
-							if(frms>1) curWand[fr-1].showBoth();
-						}
-						if(curWand[fr-1].sl!=sl) {
-							if(checkZmax>0){
-								if(DEBUG)IJ.log("Updating wand "+fr+" to new slice: "+sl);
-								if(curWand[fr-1].accepted){
-									curWand[fr-1].setSliceChannel(sl, ch);
-									curWand[fr-1].updateWandRoi();
-								}else{
-									updateCurWands(false, false, true);
-								}
-							}else{
-								if(DEBUG)IJ.log("Updating wand "+fr+" to new slice: "+sl+" ch: "+ch+" no checkz");
-								curWand[fr-1].setSliceChannel(sl, ch);
-								curWand[fr-1].updateWandRoi();
+				if(curWand[fr-1]!=null) {
+					if(fr!=prevfr) {
+						//tctpanel.setTextLine(5, "Sl"+sl+" psl"+prevsl+" fr"+fr+" pfr"+prevfr);
+						if(checkZ==CheckZ.AUTO) {
+							if(curWand[fr-1].sl!=sl){
+								sl=curWand[fr-1].sl;
+								simp.setZ(sl);
+								tctpanel.setTextLine(TctLines.EXTRA, "Switched to new found Zmax: "+curWand[fr-1].sl);
+							} else {
+								tctpanel.setTextLine(TctLines.EXTRA, "");
 							}
 						}
+						curWand[fr-1].showBoth();
+						//justfirst=true;
 					}
-					//justfirst=true;
+					if(sl!=curWand[fr-1].sl){
+						curWand[fr-1].setSliceChannel(sl, ch);
+						curWand[fr-1].updateAll(CheckZ.CALCONLY);
+						curWand[fr-1].showBoth();
+						updateCurWands(false, false, false);
+					}
+					if(curWand[fr-1].ch!=ch) {
+						if(DEBUG)IJ.log("Updating wand "+fr+" to new slice: "+sl+" ch: "+ch+" outside");
+						curWand[fr-1].setSliceChannel(sl, ch);
+						curWand[fr-1].updateAll(CheckZ.CALCONLY);
+						curWand[fr-1].showBoth();
+					}
 				}
-				if(curWand[fr-1]!=null && curWand[fr-1].ch!=ch) {
-					if(DEBUG)IJ.log("Updating wand "+fr+" to new slice: "+sl+" ch: "+ch+" outside");
-					curWand[fr-1].setSliceChannel(sl, ch);
-					curWand[fr-1].showBoth();
-				}
-				prevsl=sl; prevfr=fr;
+				prevfr=fr;
 				IJ.wait(10);
 				if(showAllRois && showAllRoi==null){
 					showAllRois();
@@ -818,7 +809,6 @@ public class Thresh_Cell_Transfer implements PlugIn, MouseListener, KeyListener,
 					simp.updateAndDraw();
 					showAllRoi=null;
 				}
-
 				if(syncWindows){
 					Rectangle sSrcRect=simp.getCanvas().getSrcRect(), tsrcRect=timp.getCanvas().getSrcRect();
 					double sMag=simp.getCanvas().getMagnification(), tMag=timp.getCanvas().getMagnification();
@@ -860,35 +850,31 @@ public class Thresh_Cell_Transfer implements PlugIn, MouseListener, KeyListener,
 						simp.getProcessor().setThreshold(xys.get(pointIndex).thresh, (double) 65535, MYLUT);
 						simp.updateAndDraw();
 					}
-					if(curWand[fr-1]==null)curWand[fr-1]=new AutoWandRoi(ch,sl,fr);
-					curWand[fr-1].setThresh(pointIndex, xys.get(pointIndex).thresh);
-					updateCurWands(true, false, false);
+					updateCurWands(true, false, true);
 				}
 
 				//on new click
 				if(((curX!=xprev||curY!=yprev)) && curX!=-1 && !(altWasDown.get() || shiftWasDown.get())){
 					xprev=curX;yprev=curY;
 					Point c=new Point(curX,curY);
+					double thresh=defaultThresh;
+					if(thresh==0){
+						if(curWand[fr-1]!=null)
+							thresh=curWand[fr-1].getMaskPixel(pointIndex, curX, curY)/1.2;
+						else thresh=simp.getProcessor().get(curX, curY)/1.2;
+					}
 					if(pointIndex>=xys.size()) {
-						double thresh=defaultThresh;
-						if(thresh==0){
-							if(curWand[fr-1]!=null && curWand[fr-1].mask!=null && curWand[fr-1].mask.length>pointIndex && 
-								curWand[fr-1].mask[pointIndex]!=null && curWand[fr-1].mask[pointIndex]!=curWand[fr-1].getFullIp())
-								thresh=curWand[fr-1].mask[pointIndex].get(curX, curY)/1.2;
-							else thresh=simp.getProcessor().get(curX, curY)/1.2;
-						}
 						xys.add(new WandPoint(c, thresh, false));
 					}else {
 						xys.get(pointIndex).setPoint(c);
-						if(xys.get(pointIndex).thresh==0)xys.get(pointIndex).setThresh(simp.getProcessor().get(curX, curY)/2.0);
-						else xys.get(pointIndex).setThresh(xys.get(pointIndex).thresh);
+						if(xys.get(pointIndex).thresh==0)xys.get(pointIndex).setThresh(thresh);
 					}
 					if(curWand[fr-1]==null){
 						curWand[fr-1]=new AutoWandRoi(ch,sl,fr);
 					} else {
 						curWand[fr-1].updatePoint();
 					}
-					updateCurWands(false, false, true);
+					updateCurWands(false, false, false);
 					//if(!postFirstAccept[pointIndex])updateCurWands(false, false, true);
 					//else 
 					//tctpanel.setTextLine(TctLines.CURRENTPOINT, "Point:"+(pointIndex+1)+" x:"+curX+" y:"+curY+" z:"+sl+" fr:"+fr);
@@ -906,29 +892,26 @@ public class Thresh_Cell_Transfer implements PlugIn, MouseListener, KeyListener,
 				//go to closest zmax if z key is pressed
 				if(goToZmax.get()) {
 					goToZmax.set(false);
-					if(simp.getRoi()!=null) {
-						int zmax=getClosestMaxZ(simp, simp.getRoi());
-						if(zmax>0 && zmax!=sl) {
-							simp.setPosition(simp.getChannel(), zmax, simp.getFrame());
-						}
+					if(curWand[fr-1]!=null && curWand[fr-1].roi!=null){
+						curWand[fr-1].goToZmax();
 					}
 				}
 
-				if(acceptedROI.get() && checkZmax>0 && simp.getRoi()!=null && curWand[fr-1]!=null && !curWand[fr-1].wasClose) {
-					if(checkZmax>0 && !curWand[fr-1].wasClose) {
-						int zmax=getClosestMaxZ(simp, simp.getRoi());
-						if(zmax>0 && zmax!=sl && Math.abs(zmax-sl)<=5 && zmax!=curWand[fr-1].dprevsl) {
-							if(checkZmax==2){
+				if(acceptedROI.get() && simp.getRoi()!=null && curWand[fr-1]!=null) {
+					if(checkZ.ordinal()>CheckZ.CALCONLY.ordinal() && curWand[fr-1].zmax>0) {
+						if(checkZ==CheckZ.AUTO){
+							if(!curWand[fr-1].wasClose){
 								acceptedROI.set(false);
-								simp.setPosition(simp.getChannel(), zmax, simp.getFrame());
-							}else{
-								YesNoCancelDialog ync=new YesNoCancelDialog(null, "Max Z-plane Check", "A close z-maximum was found: "+zmax+". Go to this z?");
-								if(ync.cancelPressed()) {
-									acceptedROI.set(false);
-								}else if(ync.yesPressed()) {
-									acceptedROI.set(false);
-									simp.setPosition(simp.getChannel(), zmax, simp.getFrame());
-								}
+								curWand[fr-1].goToZmax();
+							}
+						}else{
+							int zmax=curWand[fr-1].zmax;
+							YesNoCancelDialog ync=new YesNoCancelDialog(null, "Max Z-plane Check", "A close z-maximum was found: "+zmax+". Go to this z?");
+							if(ync.cancelPressed()) {
+								acceptedROI.set(false);
+							}else if(ync.yesPressed()) {
+								acceptedROI.set(false);
+								curWand[fr-1].goToZmax();
 							}
 						}
 					}
@@ -987,7 +970,7 @@ public class Thresh_Cell_Transfer implements PlugIn, MouseListener, KeyListener,
 				//else frmsleft=" ̸"+(i)+((frmsleft.startsWith(" ")||frmsleft.startsWith(" ̸"))?"":" ")+frmsleft;
 			}
 			if(DEBUG){if(cellcomplete)log("Cell complete icc="+ignoreCellComplete+" gocc="+gocellcomplete);}
-			tctpanel.setTextLine(TctLines.FRAMESLEFT, "Frames left: "+frmsleft);
+			tctpanel.setTextLine(TctLines.FRAMESLEFT, (editRoi? "Editing " : "") + cellLabel + " Cell: " + celln + " Frames left: " + frmsleft);
 			if((cellcomplete && !ignoreCellComplete) || gocellcomplete){
 				gocellcomplete=false;
 				ignoreCellComplete=false;
@@ -1441,8 +1424,8 @@ public class Thresh_Cell_Transfer implements PlugIn, MouseListener, KeyListener,
 			ij.Prefs.set("AJTCT.wandImage", false);
 		}else {
 			int w=xymaskmax, h=xymaskmax;
-			if(w==0) {
-				w=h=200;
+			if(w<=0) {
+				w=h=300;
 			}
 			if(setLocations) setWindowLocations(LocChoice.LEFT);
 			wandImage=new ImagePlus("Wand Image", simp.getProcessor().createProcessor(w, h));
@@ -1474,6 +1457,8 @@ public class Thresh_Cell_Transfer implements PlugIn, MouseListener, KeyListener,
 			ij.Prefs.set("AJTCT.wandImage", true);
 		}
 		ij.Prefs.savePreferences();
+		timp.getWindow().toFront();
+		simp.getWindow().toFront();
 	}
 	
 	public static void convertTCTtoGlasbey(ImagePlus imp, double xycal) {
@@ -2210,28 +2195,28 @@ public class Thresh_Cell_Transfer implements PlugIn, MouseListener, KeyListener,
 				options.add(cbmi);
 
 				Menu zmaxSubMenu=new Menu("Z-Max Options");
-				CheckboxMenuItem azcbmi=new CheckboxMenuItem("Auto go to closest z-maximum", checkZmax==2);
-				CheckboxMenuItem zcbmi=new CheckboxMenuItem("Check for closest z-maximum", checkZmax>0);
+				CheckboxMenuItem azcbmi=new CheckboxMenuItem("Auto go to closest z-maximum", checkZ==CheckZ.AUTO);
+				CheckboxMenuItem zcbmi=new CheckboxMenuItem("Check for closest z-maximum", checkZ.ordinal()>CheckZ.CALCONLY.ordinal());
 				azcbmi.addItemListener(new ItemListener() {
 					@Override
 					public void itemStateChanged(ItemEvent e) {
-						if(checkZmax==1) {
-							checkZmax=2;
-						} else if(checkZmax==2) {
-							checkZmax=1;
+						if(checkZ==CheckZ.CONFIRM) {
+							checkZ=CheckZ.AUTO;
+							azcbmi.setState(true);
+						} else if(checkZ==CheckZ.AUTO) {
+							checkZ=CheckZ.CONFIRM;
+							azcbmi.setState(false);
 						}
-						azcbmi.setState(azcbmi.getState());
-						zcbmi.setState(checkZmax>0);
 					}
 				});
 				zcbmi.addItemListener(new ItemListener() {
 					@Override
 					public void itemStateChanged(ItemEvent e) {
-						if(checkZmax==0) {
-							checkZmax=1;
-							if(azcbmi.getState())checkZmax=2;
-						}else checkZmax=0;
-						zcbmi.setState(checkZmax>0);
+						if(checkZ==CheckZ.CALCONLY) {
+							checkZ=CheckZ.CONFIRM;
+							if(azcbmi.getState())checkZ=CheckZ.AUTO;
+						}else checkZ=CheckZ.CALCONLY;
+						zcbmi.setState(checkZ.ordinal()>CheckZ.CALCONLY.ordinal());
 					}
 				});
 				zmaxSubMenu.add(zcbmi);
@@ -2274,6 +2259,8 @@ public class Thresh_Cell_Transfer implements PlugIn, MouseListener, KeyListener,
 						gd.showDialog();
 						if (gd.wasOKed()) {
 							xymaskmax = (int) gd.getNextNumber();
+							Prefs.set("AJTCT.xymaskmax", xymaskmax);
+							Prefs.savePreferences();
 						}
 					}
 				});
@@ -2929,7 +2916,7 @@ public class Thresh_Cell_Transfer implements PlugIn, MouseListener, KeyListener,
 	}
 
 	private void updateCurWands(boolean updateThresh, boolean justIfNotProbable, final boolean forceCurrentFrame) {
-		final int checkZmaxf=this.checkZmax;
+		final CheckZ checkZmaxf=this.checkZ;
 		final int frame=simp.getFrame();
 		final int ch=simp.getChannel();
 		final int sl=simp.getSlice();
@@ -2972,12 +2959,12 @@ public class Thresh_Cell_Transfer implements PlugIn, MouseListener, KeyListener,
 							continue;
 						}
 						if(curWand[j]==null) {
-							curWand[j]=new AutoWandRoi(curWand[frame-1], checkZmaxf>0, ch, sl, j+1);
+							curWand[j]=new AutoWandRoi(curWand[frame-1], checkZmaxf, ch, sl, j+1);
 						}else{
 							if(!curWand[j].accepted && (!curWand[j].probable || !justIfNotProbable)){
-								curWand[j].setSliceChannel(sl, ch);
 								curWand[j].resetPoints();
-								curWand[j].updateWandRoi();
+								curWand[j].setSliceChannel(sl, ch);
+								curWand[j].updateAll(checkZmaxf);
 							}
 						}
 						//IJ.log("curWand"+j+" "+curWand[j]);
@@ -2994,12 +2981,12 @@ public class Thresh_Cell_Transfer implements PlugIn, MouseListener, KeyListener,
 					curWand[frame-1].setThresh(pointIndex,xys.get(pointIndex).thresh);
 				}else{
 					if(curWand[frame-1]==null){
-						curWand[frame-1]=new AutoWandRoi(null, false, ch, sl, frame);
+						curWand[frame-1]=new AutoWandRoi(null, checkZmaxf, ch, sl, frame);
 					}else{
 						if(forceCurrentFrame) {
-							curWand[frame-1].setSliceChannel(sl, ch);
 							curWand[frame-1].resetPoints();
-							curWand[frame-1].updateWandRoi();
+							curWand[frame-1].setSliceChannel(sl, ch);
+							curWand[frame-1].updateAll(CheckZ.CALCONLY);
 							curWand[frame-1].probable=true;
 						}
 					}
@@ -3238,7 +3225,8 @@ public class Thresh_Cell_Transfer implements PlugIn, MouseListener, KeyListener,
 		int fr=simp.getT()-1;
 		if(curWand[fr]!=null){
 			curWand[fr].resetPoints();
-			curWand[fr].updateWandRoi();
+			curWand[fr].updateAll(CheckZ.NONE);
+			curWand[fr].showBoth();
 			updateCurWands(false, false, false);
 		}
 	}
@@ -3305,7 +3293,8 @@ public class Thresh_Cell_Transfer implements PlugIn, MouseListener, KeyListener,
 		int fr=simp.getT()-1;
 		if(curWand[fr]!=null){
 			curWand[fr].resetPoints();
-			curWand[fr].updateWandRoi();
+			curWand[fr].updateAll(CheckZ.NONE);
+			curWand[fr].showBoth();
 		}
 		updateCurWands(false, false, false);
 	}
@@ -3360,7 +3349,6 @@ public class Thresh_Cell_Transfer implements PlugIn, MouseListener, KeyListener,
 		simp.setPosition(simp.getC(),zcur1,1);
 		timp.setPosition(timp.getC(),timp.getZ(),1);
 		if(curWand[0]!=null)curWand[0].showBoth();
-		tctpanel.setTextLine(TctLines.CURRENTCELL, "Editing "+cellLabel+" Cell: "+celln);
 	}
 
 	private void setSrcRectAtPoint(Point p) {
@@ -3501,10 +3489,11 @@ public class Thresh_Cell_Transfer implements PlugIn, MouseListener, KeyListener,
 			int dist=Math.abs(max-zcur);
 			if(dist<closestDist) {
 				closestDist=dist;
-				closestMax=max;
+				closestMax=max+1; // Adjust back to 1-based indexing
 			}
 		}
-		return closestMax+1;
+		if(closestMax>imp.getNSlices() || closestMax<1) return -1;
+		return closestMax;
 	}
 	
 	private Roi getDrawnRoi(String label, int cell, int frame) {
@@ -4017,9 +4006,9 @@ public class Thresh_Cell_Transfer implements PlugIn, MouseListener, KeyListener,
 	class AutoWandRoi{
 		private ImageProcessor[] mask=new ImageProcessor[MAX_POINTS];
 		private Roi[] maskRoi=new Roi[MAX_POINTS];
+		private Roi[] addRoi=new Roi[MAX_POINTS];
 		private int ch,sl,fr;
-		private int prevsl=0;
-		private int dprevsl=0;
+		private int prevsl=0, zmax=-1;
 		private Calibration cal=simp.getCalibration();
 		private Roi[] rois=new Roi[MAX_POINTS];
 		private ArrayList<WandPoint> wandPoints=new ArrayList<WandPoint>();
@@ -4053,6 +4042,7 @@ public class Thresh_Cell_Transfer implements PlugIn, MouseListener, KeyListener,
 			if(thresh<=0)thresh=250;
 			wandPoints.add(new WandPoint(point, thresh, false));
 			updateOutput(-1);
+			zmax=getMyClosestMaxZ();
 			probable=true;
 		}
 
@@ -4062,28 +4052,39 @@ public class Thresh_Cell_Transfer implements PlugIn, MouseListener, KeyListener,
 			this.prevsl=sl;
 			this.ch=channel;
 			resetPoints();
+			updateMasks();
 			updateWandRoi();
 			probable=true;
 		}
 
-		public AutoWandRoi(AutoWandRoi prevAWI, boolean withZCheck, int channel, int slice, int frame) {
+		public AutoWandRoi(AutoWandRoi prevAWI, CheckZ checkZ, int channel, int slice, int frame) {
 			this.fr=frame;
 			this.sl=slice;
 			this.prevsl=sl;
 			this.ch=channel;
-			findRoiCloseTo(prevAWI, withZCheck);
+			findRoiCloseTo(prevAWI, checkZ);
 		}
 
-		public void setSliceChannel(int slice, int channel) {
-			if(this.sl==slice && this.ch==channel)return;
+		public boolean setSliceChannel(int slice, int channel) {
+			if(this.sl==slice && this.ch==channel)return false;
 			this.sl=slice;
-			dprevsl=prevsl;
-			prevsl=slice;
+			this.prevsl=slice;
 			this.ch=channel;
-			updateMasks();
-			fillStats();
-			updateOutput(-1);
 			wasClose=false;
+			return true;
+		}
+
+		public void updateAll(CheckZ checkzmax) {
+			updateMasks();
+			updateWandRoi(checkzmax);
+		}
+
+		public int getMaskPixel(int index, int x, int y) {
+			if(mask==null || mask.length<=index || mask[index]==null)return simp.getProcessor().getPixel(x, y);
+			Rectangle b=maskRoi[index].getBounds();
+			x-=b.x;
+			y-=b.y;
+			return mask[index].getPixel(x, y);
 		}
 
 		private void setRoi(Roi roi){
@@ -4127,9 +4128,11 @@ public class Thresh_Cell_Transfer implements PlugIn, MouseListener, KeyListener,
 			if(xw==-1 || yw==-1) return null;
 
 			if(mask[index]==null) {
-				long tMask=DEBUG?System.currentTimeMillis():0;
-				updateMasks();
-				if(DEBUG)log("doWandRoi updateMasks: "+(System.currentTimeMillis()-tMask)+" ms");
+				if(DEBUG){
+					long tMask=System.currentTimeMillis();
+					updateMasks();
+					log("doWandRoi updateMasks: "+(System.currentTimeMillis()-tMask)+" ms");
+				}else updateMasks();
 			}
 			
 			Rectangle b=maskRoi[index].getBounds();
@@ -4137,10 +4140,14 @@ public class Thresh_Cell_Transfer implements PlugIn, MouseListener, KeyListener,
 			yw-=b.y;
 
 			if(shouldStop.get())return null;
-			long tWand=DEBUG?System.currentTimeMillis():0;
 			Wand w=new Wand(mask[index]);
-			w.autoOutline(xw,yw,thresh,(double)65535);
-			if(DEBUG)log("doWandRoi autoOutline: "+(System.currentTimeMillis()-tWand)+" ms");
+			if(DEBUG){
+				long tWand=DEBUG?System.currentTimeMillis():0;
+				w.autoOutline(xw,yw,thresh,(double)65535);
+				if(DEBUG)log("doWandRoi autoOutline: "+(System.currentTimeMillis()-tWand)+" ms");
+			}else{
+				w.autoOutline(xw,yw,thresh,(double)65535);
+			}
 			Roi sel=new ShapeRoi(new PolygonRoi(w.xpoints, w.ypoints, w.npoints, Roi.POLYGON));
 
 			Rectangle sbs=sel.getBounds();
@@ -4206,31 +4213,45 @@ public class Thresh_Cell_Transfer implements PlugIn, MouseListener, KeyListener,
 			if(wandPoints.size()==0) {
 				if(xys.size()==0)return;
 				resetPoints();
+				updateMasks();
 			}
 			if(wandPoints.size()==0) return;
 			buildRoi();
 			if(roi==null) return;
 			fillStats();
 			updateOutput(-1);
-			if(this==curWand[simp.getT()-1]) {
+			if(fr==simp.getT()) {
 				showBoth();
 			}
 		}
 
-		private void updateWandRoiWithZCheck(){
+		private void updateWandRoi(CheckZ checkZmax){
 			updateWandRoi();
+			if(checkZmax.ordinal()>CheckZ.NONE.ordinal())this.zmax=getMyClosestMaxZ();
 			if(shouldStop.get())return;
-			if(roi!=null && roi.getBounds().width>5 && roi.getBounds().height>5 && simp.getNSlices()>1) {
-				int zmax=getClosestMaxZ(simp, roi, ch, sl, fr);
-				if(zmax>0 && zmax<=simp.getNSlices() && zmax!=sl && Math.abs(zmax-sl)<=5) {
-					Roi prevroi=roi;
-					sl=zmax;
-					updateWandRoi();
-					if(!areRoisTouching(prevroi, roi)) {
-						sl=prevsl;
-						setRoi(prevroi);
-					}
+			if(checkZmax==CheckZ.AUTO && this.zmax>0) {
+				Roi prevroi=roi;
+				prevsl=sl;
+				goToZmax();
+				if(!areRoisTouching(prevroi, roi)) {
+					sl=prevsl;
+					this.zmax=-1;
+					updateMaskIPs(sl);
+					setRoi(prevroi);
 				}
+			}
+		}
+
+		public void goToZmax(){
+			if(this.zmax>0 && this.zmax!=sl) {
+				sl=zmax;
+				updateMaskIPs(sl);
+				updateWandRoi();
+				if(fr==simp.getT()){
+					simp.setPosition(ch, sl, fr);
+					tctpanel.setTextLine(TctLines.EXTRA, "Switched to Zmax: "+sl);
+				}
+				this.zmax=-1;
 			}
 		}
 
@@ -4291,28 +4312,29 @@ public class Thresh_Cell_Transfer implements PlugIn, MouseListener, KeyListener,
 			mask[index]=null;
 		}
 
-		public ImageProcessor getFullIp(){
+		public ImageProcessor getFullIP(){
 			return simp.getStack().getProcessor(simp.getStackIndex(ch, sl, fr));
 		}
 
 		public void updateMasks() {
-			
-			ImageProcessor ip=getFullIp();
-			if(DEBUG)log("Updating masks with ip for ch "+ch+" sl "+sl+" fr "+fr);
+			updateMaskRois();
+			updateMaskIPs(sl);
+			updateWandImage();
+		}
 
-			mask=new ImageProcessor[MAX_POINTS];
+		private void updateMaskRois(){
 			maskRoi=new Roi[MAX_POINTS];
+			addRoi=new Roi[MAX_POINTS];
 			for(int i=0;i<wandPoints.size();i++) {
 				Point pw=wandPoints.get(i).point;
 				if(pw==null)continue;
 				int x=pw.x-xymaskmax/2, y=pw.y-xymaskmax/2, xadd=0, yadd=0, w=xymaskmax, h=xymaskmax;
 				if(x<0) {xadd=-x; x=0; w+=xadd;}
 				if(y<0) {yadd=-y; y=0; h+=yadd;}
-				if(x+w>ip.getWidth()) {w=ip.getWidth()-x;}
-				if(y+h>ip.getHeight()) {h=ip.getHeight()-y;}
-				Roi defBounds=(xymaskmax>0)?new Roi(x, y, w, h):new Roi(0,0,ip.getWidth(), ip.getHeight());
+				if(x+w>simp.getWidth()) {w=simp.getWidth()-x;}
+				if(y+h>simp.getHeight()) {h=simp.getHeight()-y;}
+				Roi defBounds=(xymaskmax>0)?new Roi(x, y, w, h):new Roi(0,0,simp.getWidth(), simp.getHeight());
 				Roi tempMaskRoi=defBounds;
-				Roi addroi=null;
 				if(xys.get(i).directRois!=null) {
 					ArrayList<Roi> directRois=xys.get(i).directRois;
 					for(int j=0;j<directRois.size();j++) {
@@ -4332,14 +4354,26 @@ public class Thresh_Cell_Transfer implements PlugIn, MouseListener, KeyListener,
 							}else if(DirectRoiTypes.ADDITIVE.getString().equals(temp.getName())) {
 								if(DEBUG)IJ.log("Updatemask fr"+fr+" pt"+(i+1)+" roi"+(j+1)+" "+temp.getName());
 								tempMaskRoi=addRoi(tempMaskRoi,temp);
-								addroi=addRoi(addroi, temp);
+								addRoi[i]=addRoi(addRoi[i], temp);
 							}
 						}
 					}
 				}
 				if(tempMaskRoi==null) tempMaskRoi=defBounds;
 				maskRoi[i]=tempMaskRoi;
-				if(tempMaskRoi.equals(new Roi(0,0,ip.getWidth(), ip.getHeight()))) { 
+			}
+		}
+
+		private void updateMaskIPs(int slice){
+			ImageProcessor ip=simp.getStack().getProcessor(simp.getStackIndex(ch, slice, fr));
+			if(DEBUG)log("Updating masks with ip for ch "+ch+" sl "+slice+" fr "+fr);
+			if(maskRoi==null)return;
+			mask=new ImageProcessor[MAX_POINTS];
+			for(int i=0;i<wandPoints.size();i++) {
+				Point pw=wandPoints.get(i).point;
+				if(pw==null)continue;
+				if(maskRoi[i]==null)continue;
+				if(maskRoi[i].equals(new Roi(0,0,ip.getWidth(), ip.getHeight()))) { 
 					mask[i]=ip;
 					//if(DEBUG)IJ.log("Updated maskRoi mask to full ip");
 				}else{
@@ -4389,8 +4423,8 @@ public class Thresh_Cell_Transfer implements PlugIn, MouseListener, KeyListener,
 							}
 						}
 					}
-					if(addroi!=null){
-						Point[] pts2=addroi.getContainedPoints();
+					if(addRoi[i]!=null){
+						Point[] pts2=addRoi[i].getContainedPoints();
 						for(int k=0;k<pts2.length;k++) {
 							int px=pts2[k].x-mb.x, py=pts2[k].y-mb.y;
 							if(is32bit) mask[i].setf(px, py, Float.MAX_VALUE);
@@ -4399,11 +4433,10 @@ public class Thresh_Cell_Transfer implements PlugIn, MouseListener, KeyListener,
 					}
 				}
 			}
-			updateWandImage();
 		}
 
 		private void updateWandImage(){
-			if(wandImage!=null && fr==simp.getT() && mask[0]!=null && mask[0]!=getFullIp() && wandImage.getProcessor()!=mask[0]) {
+			if(wandImage!=null && fr==simp.getT() && mask[0]!=null && mask[0]!=getFullIP() && wandImage.getProcessor()!=mask[0]) {
 				wandImage.setProcessor(mask[0]);
 				WandPoint wp=wandPoints.get(0);
 				if(wp!=null && wp.thresh>0)
@@ -4417,9 +4450,6 @@ public class Thresh_Cell_Transfer implements PlugIn, MouseListener, KeyListener,
 				WandPoint wp=xys.get(i);
 				wandPoints.add(new WandPoint(wp.point, wp.thresh, wp.isNeg));
 			}
-			updateMasks();
-			//maskRoi=new Roi[MAX_POINTS];
-			//mask=new ImageProcessor[MAX_POINTS];
 		}
 
 		public Roi getRoi() {return roi;}
@@ -4430,27 +4460,36 @@ public class Thresh_Cell_Transfer implements PlugIn, MouseListener, KeyListener,
 			return thresh*(threshMultiplier==null?1.0:threshMultiplier[fr-1]);
 		}
 
-		private void findRoiCloseTo(AutoWandRoi prev, boolean checkZmax) {
-			if(wandPoints.size()!=xys.size()) {
-				resetPoints();
+		private int getMyClosestMaxZ(){
+			if(roi==null || roi.getBounds()==null) return -1;
+			if((roi.getBounds().width<=5 && roi.getBounds().height<=5) || simp.getNSlices()<=1) return -1;
+			int zmax=getClosestMaxZ(simp, roi, ch, sl, fr);
+			if(zmax!=sl && Math.abs(zmax-sl)<=maxZsToCheck) {
+				return zmax;
 			}
+			return -1;
+		}
+
+		private void findRoiCloseTo(AutoWandRoi prev, CheckZ checkZ) {
+			resetPoints();
+			updateMasks();
 			if(prev==null || prev.roi==null || prev.area==0){
-				updateWandRoiWithZCheck();
+				updateWandRoi(checkZ);
 				return;
 			}
 			if(wandPoints.size()==0)return;
 			findRoiCloseTo(prev);
-			if(checkZmax){
-				if(roi!=null && roi.getBounds().width>5 && roi.getBounds().height>5 && probable) {
-					int zmax=getClosestMaxZ(simp, roi, ch, sl, fr);
-					if(zmax>0 && zmax<=simp.getNSlices() && zmax!=sl && Math.abs(zmax-sl)<=5) {
-						Roi prevroi=roi;
-						sl=zmax;
-						findRoiCloseTo(prev);
-						if(!probable) {
-							sl=prevsl;
-							setRoi(prevroi);
-						}
+			if(checkZ.ordinal()>CheckZ.CALCONLY.ordinal()) {
+				if(roi!=null && this.zmax>0 && probable) {
+					Roi prevroi=roi;
+					sl=zmax;
+					updateMaskIPs(sl);
+					findRoiCloseTo(prev);
+					if(!probable) {
+						sl=prevsl;
+						updateMaskIPs(sl);
+						setRoi(prevroi);
+						this.zmax=-1;
 					}
 				}
 			}
@@ -4497,7 +4536,8 @@ public class Thresh_Cell_Transfer implements PlugIn, MouseListener, KeyListener,
 				else if(i==6 && ajtctcpimp!=null && cellLabel.equals("Dura")) {setRoi(getAJTCTCPRoi(c.x, c.y, labelsl, fr));}
 				else {c.x-=10; c.y-=10;}
 				setPoint(0, c, xys.get(0).thresh);
-				setSliceChannel(prevsl, ch);
+				//not sure why this was here?
+				//setSliceChannel(prevsl, ch);
 			}
 			int index=0;
 			double minRank=65535.0;
@@ -4515,6 +4555,7 @@ public class Thresh_Cell_Transfer implements PlugIn, MouseListener, KeyListener,
 		public void setThresh(int index, double thresh) {
 			if(index>=wandPoints.size()) {
 				resetPoints();
+				updateMasks();
 			}
 			if(index<wandPoints.size()) {
 				wandPoints.get(index).setThresh(thresh);
@@ -4539,7 +4580,7 @@ public class Thresh_Cell_Transfer implements PlugIn, MouseListener, KeyListener,
 			}else{
 				if(DEBUG)IJ.log("showBoth: already showingBoth");
 			}
-			tctpanel.setTextLine(TctLines.EXTRA, "Selection Info--  Roi changed: "+((roi.equals(curWand[fr-1].troi))?"no":"YES")+
+			tctpanel.setTextLine(TctLines.EXTRA, "Selection Info--  Roi changed: "+((roi.equals(troi))?"no":"YES")+
 					" Accepted: "+accepted+" Probable: "+probable+" Points: "+wandPoints.size());
 			tctpanel.setTextLine(TctLines.CURRENTWAND, getInfoString());
 		}
@@ -4579,9 +4620,10 @@ public class Thresh_Cell_Transfer implements PlugIn, MouseListener, KeyListener,
 		public String getInfoString(){
 			if(output==null)return "";
 			return ""+output.get(HEADINGS.LABEL)+" Cell: "+(int)output.get(HEADINGS.CELL)+" Fr: "+(int)output.get(HEADINGS.FRAME)+" Sl: "+(int)output.get(HEADINGS.SLICE)+
+				" Zmax: "+(zmax>0?zmax:sl)+
 				" Area: "+IJ.d2s((double)output.get(HEADINGS.AREA),2)+" Mean: "+IJ.d2s((double)output.get(HEADINGS.MEAN),2)+
 				" X: "+IJ.d2s((double)output.get(HEADINGS.X),2)+" Y: "+IJ.d2s((double)output.get(HEADINGS.Y),2)+
-				" thresh: "+output.get(HEADINGS.THRESH);
+				" thresh: "+IJ.d2s((double)output.get(HEADINGS.THRESH),1);
 		}
 		
 		public int getHeadingIndexOf(String string) {return Thresh_Cell_Transfer.HEADINGS.indexOf(string);}
